@@ -1,0 +1,17 @@
+version: '3.8'
+
+services:
+  mirror:
+    build: .                       # ★ 변경점: 현재 폴더의 Dockerfile로 직접 빌드
+    container_name: ocean-mirror
+    privileged: true               # 카메라/하드웨어 권한 풀기
+    network_mode: host             # 네트워크 편하게 (호스트 IP 그대로 사용)
+    environment:
+      - DISPLAY=${DISPLAY}         # 화면 공유 환경변수
+      - QT_X11_NO_MITSHM=1         # (혹시 모를 화면 깨짐 방지 옵션)
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix  # 화면 출력 통로
+      - ./captures:/app/captures       # ★ 추가: 찍은 사진을 라즈베리파이 폴더에도 남기기
+    devices:
+      - /dev/video0:/dev/video0    # 카메라 연결
+    restart: always
