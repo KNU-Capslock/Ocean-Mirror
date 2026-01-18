@@ -1,117 +1,134 @@
 import cv2
 import mediapipe as mp
 import time
+import requests
+import os
+import sys
+import numpy as np
 
 # --- 설정 구간 ---
+BACKEND_URL = "http://localhost:8080/api/images/upload" 
+USER_ID = "test_user"
+
 mp_hands = mp.solutions.hands
-hands = mp_hands.Hands(
-    max_num_hands=1,
-    min_detection_confidence=0.7
+hands = mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.7)
+
+print("📸 [System] 카메라 연결 시도 (세로 모드 준비)...")
+
+gst_pipeline = (
+    "libcamerasrc ! "
+    "video/x-raw, width=640, height=480, format=NV12 ! " 
+    "videoconvert ! "
+    "video/x-raw, format=(string)BGR ! "
+    "appsink drop=1"
 )
-mp_draw = mp.solutions.drawing_utils
 
-cap = cv2.VideoCapture(0)
+cap = cv2.VideoCapture(gst_pipeline, cv2.CAP_GSTREAMER)
 
-# 상태 변수들
-is_ready = False       # 손을 폈는지 확인 (준비 상태)
-fist_start_time = 0    # 주먹을 쥐기 시작한 시간
-capture_delay = 0.5    # 1초 딜레이 설정
-last_capture_time = 0  # 쿨타임용
+if not cap.isOpened():
+    print("❌ [Error] 카메라 열기 실패!")
+    sys.exit(1)
 
-print("시스템 시작: 손을 폈다가 -> 주먹을 쥐고 1초 기다리세요!")
+print("✅ [System] 연결 성공! 카메라를 세로로 세워주세요.")
 
-while True:
-    ret, frame = cap.read()
-    if not ret:
-        break
+if not os.path.exists('captures'):
+    os.makedirs('captures')
 
-    # 1. 거울 모드 & 색상 변환
-    frame = cv2.flip(frame, 1)
-    rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-    
-    result = hands.process(rgb_frame)
-    
-    # 기본 화면 텍스트
-    status_text = "Show Hand"
-    color = (200, 200, 200)
+# 색감 자동 보정 함수
+def correct_white_balance(image):
+    result = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
+    avg_a = np.average(result[:, :, 1])
+    avg_b = np.average(result[:, :, 2])
+    result[:, :, 1] = result[:, :, 1] - ((avg_a - 128) * (result[:, :, 0] / 255.0) * 1.1)
+    result[:, :, 2] = result[:, :, 2] - ((avg_b - 128) * (result[:, :, 0] / 255.0) * 1.1)
+    result = cv2.cvtColor(result, cv2.COLOR_LAB2BGR)
+    return result
 
-    if result.multi_hand_landmarks:
-        for hand_landmarks in result.multi_hand_landmarks:
-            mp_draw.draw_landmarks(frame, hand_landmarks, mp_hands.HAND_CONNECTIONS)
-            lm = hand_landmarks.landmark
-            
-            # --- 손가락 상태 판별 (4손가락) ---
-            fingers_open = []
-            # 검지(8), 중지(12), 약지(16), 소지(20)가 각 관절보다 위에 있는지 확인
-            if lm[8].y < lm[6].y: fingers_open.append(1)
-            else: fingers_open.append(0)
-            
-            if lm[12].y < lm[10].y: fingers_open.append(1)
-            else: fingers_open.append(0)
-            
-            if lm[16].y < lm[14].y: fingers_open.append(1)
-            else: fingers_open.append(0)
-            
-            if lm[20].y < lm[18].y: fingers_open.append(1)
-            else: fingers_open.append(0)
-            
-            total_open = sum(fingers_open)
+def upload_photo(filepath):
+    print(f"📡 (가상) 사진 업로드 완료: {filepath}")
 
-            # --- 로직 구현 ---
-            
-            # 1. 손을 폈을 때 (Reset)
-            if total_open >= 4:
-                is_ready = True
-                fist_start_time = 0  # 타이머 초기화
-                status_text = "READY (Open)"
-                color = (0, 255, 255) # 노란색
-            
-            # 2. 주먹을 쥐었을 때 (Trigger)
-            elif total_open == 0:
-                if is_ready:
-                    # 주먹을 처음 쥐었으면 시간 기록 시작
-                    if fist_start_time == 0:
-                        fist_start_time = time.time()
+# 변수 초기화
+is_ready = False       
+fist_start_time = 0    
+capture_delay = 1.0    
+last_capture_time = 0  
+last_status = ""
+
+try:
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            time.sleep(0.1)
+            continue
+
+        # 1. 색감 보정
+        frame = correct_white_balance(frame)
+
+        # 2. ★ [핵심] 영상을 90도 회전 (카메라 설치 방향에 따라 조절하세요)
+        # cv2.ROTATE_90_CLOCKWISE : 시계방향 90도 (오른쪽으로 눕혔을 때)
+        # cv2.ROTATE_90_COUNTERCLOCKWISE : 반시계방향 90도 (왼쪽으로 눕혔을 때)
+        frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+
+        # 3. 거울 모드 (회전 후 좌우 반전)
+        # 1: 좌우 반전, 0: 상하 반전. 
+        # 회전 방향에 따라 상하/좌우가 헷갈릴 수 있으니 화면 보면서 0 또는 1로 바꾸세요.
+        frame = cv2.flip(frame, 1)
+
+        # 4. 이제 MediaPipe에 들어가는 이미지는 '세로(480x640)'가 됩니다.
+        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        result = hands.process(rgb_frame)
+        
+        current_status = "Waiting..."
+        
+        if result.multi_hand_landmarks:
+            for hand_landmarks in result.multi_hand_landmarks:
+                lm = hand_landmarks.landmark
+                fingers_open = []
+                for tip, pip in [(8,6), (12,10), (16,14), (20,18)]:
+                    if lm[tip].y < lm[pip].y: fingers_open.append(1)
+                    else: fingers_open.append(0)
+                
+                total_open = sum(fingers_open)
+
+                if total_open >= 4:
+                    is_ready = True
+                    fist_start_time = 0
+                    current_status = "✋ READY"
                     
-                    # 흐른 시간 계산
-                    elapsed_time = time.time() - fist_start_time
-                    
-                    if elapsed_time >= capture_delay:
-                        # 1초 지남 -> 촬영!
-                        current_time = time.time()
-                        if current_time - last_capture_time > 2.0:
-                            print("찰칵! (Captured)")
-                            filename = f"captures/ootd_{int(current_time)}.jpg"  # captures 폴더 안에 저장
-                            cv2.imwrite(filename, frame)
-                            
-                            status_text = "CAPTURED!"
-                            color = (0, 0, 255) # 빨간색
-                            
-                            # 촬영 후 초기화
-                            is_ready = False
-                            fist_start_time = 0
-                            last_capture_time = current_time
+                elif total_open == 0:
+                    if is_ready:
+                        if fist_start_time == 0: 
+                            fist_start_time = time.time()
+                            print("✊ 카운트다운...")
+                        
+                        elapsed = time.time() - fist_start_time
+                        
+                        if elapsed >= capture_delay:
+                            cur_time = time.time()
+                            if cur_time - last_capture_time > 2.0:
+                                filename = f"captures/ootd_{int(cur_time)}.jpg"
+                                cv2.imwrite(filename, frame)
+                                print(f"\n📸 [세로모드] 촬영됨: {filename}")
+                                upload_photo(filename)
+                                
+                                is_ready = False
+                                fist_start_time = 0
+                                last_capture_time = cur_time
+                                current_status = "CAPTURED!"
+                        else:
+                            current_status = f"✊ {int(elapsed*100)}%"
                     else:
-                        # 1초 안 지남 -> 대기 중 표시
-                        progress = int(elapsed_time * 100)
-                        status_text = f"Hold it... {progress}%"
-                        color = (0, 165, 255) # 주황색
+                        current_status = "⚠️ Open First"
                 else:
-                    status_text = "Open hand first!"
-                    color = (100, 100, 255)
-            
-            # 3. 애매한 손동작 (타이머 리셋)
-            else:
-                fist_start_time = 0
+                    fist_start_time = 0
+                    current_status = "✋/✊ Check"
 
-    # 텍스트 출력
-    cv2.putText(frame, status_text, (20, 50), cv2.FONT_HERSHEY_SIMPLEX, 
-                1, color, 2, cv2.LINE_AA)
-    
-    cv2.imshow("Ocean Smart Mirror", frame)
-    
-    if cv2.waitKey(1) == ord('q'):
-        break
+        if current_status != last_status:
+            print(f"STATUS: {current_status}")
+            last_status = current_status
 
-cap.release()
-cv2.destroyAllWindows()
+except KeyboardInterrupt:
+    print("\n👋 종료")
+
+finally:
+    cap.release()
