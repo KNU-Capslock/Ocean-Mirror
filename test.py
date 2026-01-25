@@ -5,16 +5,32 @@ import requests
 import os
 import sys
 import numpy as np
+import json
 
 # --- 설정 구간 ---
-BACKEND_URL = "http://localhost:8080/api/images/upload" 
-USER_ID = "test_user"
+BACKEND_URL = "https://o-cean-api.duckdns.org/posts"
+TOKEN_FILE = "device_token.json"  # QR 스캔으로 생성된 토큰 파일
+
+# 1. 저장된 토큰을 읽어오는 함수 추가
+def load_token():
+    if not os.path.exists(TOKEN_FILE):
+        print(f"❌ [Error] {TOKEN_FILE} 파일이 없습니다. 먼저 QR 로그인을 진행하세요.")
+        return None
+    try:
+        with open(TOKEN_FILE, 'r') as f:
+            data = json.load(f)
+            # 이전에 저장한 키값인 'accessToken'으로 가져옵니다.
+            return data.get("accessToken")
+    except Exception as e:
+        print(f"❌ [Error] 토큰 파일을 읽는 중 오류 발생: {e}")
+        return None
 
 mp_hands = mp.solutions.hands
 hands = mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.7)
 
 print("📸 [System] 카메라 연결 시도 (세로 모드 준비)...")
 
+# 라즈베리파이 카메라용 GStreamer 파이프라인
 gst_pipeline = (
     "libcamerasrc ! "
     "video/x-raw, width=640, height=480, format=NV12 ! " 
@@ -34,7 +50,6 @@ print("✅ [System] 연결 성공! 카메라를 세로로 세워주세요.")
 if not os.path.exists('captures'):
     os.makedirs('captures')
 
-# 색감 자동 보정 함수
 def correct_white_balance(image):
     result = cv2.cvtColor(image, cv2.COLOR_BGR2LAB)
     avg_a = np.average(result[:, :, 1])
@@ -45,7 +60,40 @@ def correct_white_balance(image):
     return result
 
 def upload_photo(filepath):
-    print(f"📡 (가상) 사진 업로드 완료: {filepath}")
+    print(f"📡 업로드 시작: {filepath}")
+    
+    # 2. 파일에서 실시간으로 토큰 로드 (하드코딩 제거)
+    token = load_token()
+    if not token:
+        print("❌ [Abort] 유효한 토큰이 없어 업로드를 중단합니다.")
+        return
+    
+    headers = {
+        "Authorization": f"Bearer {token}"
+    }
+
+    post_data = {
+        "title": "스마트 거울 촬영",
+        "content": "스마트 거울에서 촬영된 사진입니다."
+    }
+
+    try:
+        with open(filepath, 'rb') as img_file:
+            files = {
+                'image': (os.path.basename(filepath), img_file, 'image/jpeg'),
+                'post': ('post.json', json.dumps(post_data), 'application/json') 
+            }
+
+            response = requests.post(BACKEND_URL, headers=headers, files=files)
+            
+            if response.status_code in [200, 201]:
+                print("✅ 업로드 성공!")
+            else:
+                print(f"❌ 업로드 실패 (Status: {response.status_code})")
+                print(f"에러 메시지: {response.text}")
+
+    except Exception as e:
+        print(f"❌ 전송 중 에러 발생: {str(e)}")
 
 # 변수 초기화
 is_ready = False       
@@ -61,20 +109,10 @@ try:
             time.sleep(0.1)
             continue
 
-        # 1. 색감 보정
         frame = correct_white_balance(frame)
-
-        # 2. ★ [핵심] 영상을 90도 회전 (카메라 설치 방향에 따라 조절하세요)
-        # cv2.ROTATE_90_CLOCKWISE : 시계방향 90도 (오른쪽으로 눕혔을 때)
-        # cv2.ROTATE_90_COUNTERCLOCKWISE : 반시계방향 90도 (왼쪽으로 눕혔을 때)
         frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
-
-        # 3. 거울 모드 (회전 후 좌우 반전)
-        # 1: 좌우 반전, 0: 상하 반전. 
-        # 회전 방향에 따라 상하/좌우가 헷갈릴 수 있으니 화면 보면서 0 또는 1로 바꾸세요.
         frame = cv2.flip(frame, 1)
 
-        # 4. 이제 MediaPipe에 들어가는 이미지는 '세로(480x640)'가 됩니다.
         rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         result = hands.process(rgb_frame)
         
@@ -108,7 +146,8 @@ try:
                             if cur_time - last_capture_time > 2.0:
                                 filename = f"captures/ootd_{int(cur_time)}.jpg"
                                 cv2.imwrite(filename, frame)
-                                print(f"\n📸 [세로모드] 촬영됨: {filename}")
+                                print(f"\n📸 촬영됨: {filename}")
+                                
                                 upload_photo(filename)
                                 
                                 is_ready = False
