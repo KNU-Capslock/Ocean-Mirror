@@ -38,6 +38,7 @@ class GestureDetector:
             lm = hand_landmarks.landmark
             fingers_open = []
             
+            # 엄지는 기존 로직 유지 (각도 160 미만 & 거리 확보)
             thumb_angle = self._calc_angle(lm[2], lm[3], lm[4])
             dist_thumb_pinky = np.hypot(lm[4].x - lm[17].x, lm[4].y - lm[17].y)
 
@@ -53,17 +54,19 @@ class GestureDetector:
             
             for mcp, pip, tip in finger_indices:
                 angle = self._calc_angle(lm[mcp], lm[pip], lm[tip])
-                if angle > 150: 
+                
+                # [수정 1] 각도 기준 완화 (150 -> 140)
+                if angle > 140: 
                     fingers_open.append(1)
                 else:
                     fingers_open.append(0)
 
             total_open = sum(fingers_open)
             
-            if total_open >= 5: 
+            if total_open >= 4: 
                 return "READY"
 
-            elif total_open == 0: 
+            elif total_open <= 0: 
                 return "FIST"
             
             else:
